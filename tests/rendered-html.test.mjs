@@ -162,6 +162,22 @@ test("ships Supabase auth, RLS migration, PWA, and offline drafts", async () => 
   assert.match(proxy, /updateSession/);
 });
 
+test("runs a daily Supabase keep-alive with real lightweight reads", async () => {
+  const [vercelConfig, keepAlive] = await Promise.all([
+    readFile(new URL("../vercel.json", import.meta.url), "utf8"),
+    readFile(
+      new URL("../app/api/cron/keep-alive/route.ts", import.meta.url),
+      "utf8",
+    ),
+  ]);
+
+  assert.match(vercelConfig, /"schedule":\s*"0 3 \* \* \*"/);
+  assert.match(keepAlive, /\["profiles", "entries", "games"\]/);
+  assert.match(keepAlive, /\.select\("id"\)\.limit\(1\)/);
+  assert.doesNotMatch(keepAlive, /head:\s*true/);
+  assert.match(keepAlive, /checks:\s*checks\.map/);
+});
+
 test("reuses active share links until the user explicitly revokes them", async () => {
   const [shareRoute, publicRoute, imageRoute, server, source] = await Promise.all([
     readFile(new URL("../app/api/shares/route.ts", import.meta.url), "utf8"),

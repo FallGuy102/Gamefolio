@@ -79,26 +79,16 @@ const isSecondaryPath = (path: string) =>
 const viewTransitionVariants = {
   initial: ({ direction, style, mobile, reduceMotion }: ViewTransition) => {
     if (reduceMotion || style === "tab") return { opacity: 0, x: 0 };
-    if (!mobile) {
-      return direction === 1
-        ? { opacity: 0.9, x: 20 }
-        : { opacity: 0.94, x: -12 };
-    }
+    if (!mobile) return { opacity: direction === 1 ? 0.92 : 0.96 };
     return direction === 1
       ? { opacity: 1, x: "100%" }
       : { opacity: 0.82, x: "-22%" };
   },
-  animate: {
-    opacity: 1,
-    x: 0,
-  },
+  animate: ({ mobile }: ViewTransition) =>
+    mobile ? { opacity: 1, x: 0 } : { opacity: 1 },
   exit: ({ direction, style, mobile, reduceMotion }: ViewTransition) => {
     if (reduceMotion || style === "tab") return { opacity: 0, x: 0 };
-    if (!mobile) {
-      return direction === 1
-        ? { opacity: 0.94, x: -12 }
-        : { opacity: 0.88, x: 24 };
-    }
+    if (!mobile) return { opacity: direction === 1 ? 0.96 : 0.92 };
     return direction === 1
       ? { opacity: 0.82, x: "-22%" }
       : { opacity: 1, x: "100%" };
@@ -111,18 +101,15 @@ const detailContentVariants = {
       ? { opacity: 0 }
       : mobile
         ? { opacity: 0, x: 18 }
-        : { opacity: 0, y: 6 },
-  animate: {
-    opacity: 1,
-    x: 0,
-    y: 0,
-  },
+        : { opacity: 0 },
+  animate: ({ mobile }: ViewTransition) =>
+    mobile ? { opacity: 1, x: 0 } : { opacity: 1 },
   exit: ({ mobile, reduceMotion }: ViewTransition) =>
     reduceMotion
       ? { opacity: 0 }
       : mobile
         ? { opacity: 0, x: -12 }
-        : { opacity: 0, y: -4 },
+        : { opacity: 0 },
 } satisfies Variants;
 
 const reviewTemplate: ReviewSection[] = [

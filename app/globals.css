@@ -32,8 +32,8 @@
   --surface-solid: #1c1c1e;
   --surface-muted: #2c2c2e;
   --text: #ffffff;
-  --secondary: rgba(235, 235, 245, 0.72);
-  --tertiary: rgba(235, 235, 245, 0.46);
+  --secondary: rgba(235, 235, 245, 0.8);
+  --tertiary: rgba(235, 235, 245, 0.6);
   --line: rgba(84, 84, 88, 0.52);
   --line-strong: rgba(174, 174, 178, 0.38);
   --accent: #0a84ff;
@@ -57,8 +57,8 @@
     --surface-solid: #1c1c1e;
     --surface-muted: #2c2c2e;
     --text: #ffffff;
-    --secondary: rgba(235, 235, 245, 0.72);
-    --tertiary: rgba(235, 235, 245, 0.46);
+    --secondary: rgba(235, 235, 245, 0.8);
+    --tertiary: rgba(235, 235, 245, 0.6);
     --line: rgba(84, 84, 88, 0.52);
     --line-strong: rgba(174, 174, 178, 0.38);
     --accent: #0a84ff;
@@ -2209,7 +2209,6 @@ button:active {
 .view-stage {
   min-height: 100vh;
   background: var(--canvas);
-  will-change: transform, opacity;
 }
 
 .sidebar {
@@ -2689,7 +2688,6 @@ button:active {
 .detail-content-stage {
   min-width: 0;
   min-height: 100vh;
-  will-change: transform, opacity;
 }
 
 .collection-pane {
@@ -2732,7 +2730,7 @@ button:active {
 }
 
 .sync-label {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
 }
 
 .sync-label::before {
@@ -2992,7 +2990,7 @@ button:active {
 
 .metadata-panel small,
 .field-button small {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   letter-spacing: 0;
 }
 

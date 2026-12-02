@@ -51,15 +51,23 @@ npm run build
 npm test
 ```
 
-## 接入 AI 草稿
+## 接入 Gamefolio MCP
 
-ChatGPT 连接使用 `https://你的域名/mcp`，只提供 `create_idea_draft`。
-它把调用方整理好的标题、正文、设计主题、标签和参考链接保存为私有灵感草稿，
-并返回条目链接。每条草稿使用独立的 `requestId`，重试沿用原值。
+ChatGPT 连接使用 `https://你的域名/mcp`。首次 OAuth 授权只开放私有灵感草稿
+（`create_idea_draft`），已连接用户不会自动获得新增权限。
+应用新迁移并部署后，在 Gamefolio 登录并打开 `/oauth/consent`，选择「开启资料库权限」。
+随后可通过 MCP 搜索和读取自己的条目、新建灵感或复盘、编辑与收藏、管理游戏档案与分享。
+`create_entry` 默认设为已完成，也可指定为草稿。创建时每条记录使用独立的
+`requestId`，重试沿用原值；修改前重新读取条目版本。
+
+删除条目和公开分享必须打开 MCP 返回的确认链接，在 Gamefolio 登录并确认；
+链接 10 分钟内有效、只能使用一次。关闭资料库权限立即禁用新增工具，
+「撤销授权」则断开整个连接。MCP 可以读取条目的图片信息，原图与账号设置仍在网页内管理。
 
 1. 在启用 OAuth Server 前，先运行
    `supabase/migrations/20261202185402_ai_draft_permissions.sql`。
    它限制 OAuth 令牌访问资料库及图片，并添加只允许后端调用的草稿写入函数。
+   如需完整的资料库工具，再运行 `supabase/migrations/20261202200514_ai_library_permissions.sql`。
 2. 在 Supabase Authentication 中启用 OAuth 2.1 Server，将 Site URL 设为正式站点，
    Authorization Path 设为 `/oauth/consent`。保持动态客户端注册关闭。
    使用支持 OAuth 资源绑定的 Auth 版本，并确认 OAuth 客户端令牌受限于 OAuth 端点。

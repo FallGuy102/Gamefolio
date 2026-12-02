@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { aiConfig, AI_CONSENT_PATH, safeOAuthCallback, type AiConfig } from "@/app/lib/ai-drafts";
+import { normalBrowserSession } from "@/app/lib/ai-library";
 import { authenticatedUser } from "@/app/lib/server";
 
 export const metadata = { title: "Gamefolio AI 授权", robots: { index: false, follow: false } };
@@ -50,10 +51,29 @@ async function revoke() {
   "use server";
   const config = aiConfig();
   if (!config) redirect(AI_CONSENT_PATH);
-  const { supabase, user } = await authenticatedUser();
+  const { supabase, user } = await normalBrowserSession();
   if (!user) redirect(`/login?next=${encodeURIComponent(AI_CONSENT_PATH)}`);
+  const library = await supabase.from("gamefolio_ai_library_grants").delete()
+    .eq("user_id", user.id).eq("client_id", config.clientId);
   const { error } = await supabase.auth.oauth.revokeGrant({ clientId: config.clientId });
-  redirect(`${AI_CONSENT_PATH}?${error ? "error=1" : "revoked=1"}`);
+  redirect(`${AI_CONSENT_PATH}?${error || (library.error && library.error.code !== "PGRST205") ? "error=1" : "revoked=1"}`);
+}
+
+async function setLibraryAccess(enabled: boolean) {
+  "use server";
+  const config = aiConfig();
+  if (!config) redirect(AI_CONSENT_PATH);
+  const { supabase, user } = await normalBrowserSession();
+  if (!user) redirect(`/login?next=${encodeURIComponent(AI_CONSENT_PATH)}`);
+  if (enabled) {
+    const { data } = await supabase.auth.oauth.listGrants();
+    if (!data?.some(({ client }) => client.id === config.clientId)) redirect(`${AI_CONSENT_PATH}?error=1`);
+  }
+  const grants = supabase.from("gamefolio_ai_library_grants");
+  const { error } = enabled
+    ? await grants.upsert({ user_id: user.id, client_id: config.clientId }, { ignoreDuplicates: true })
+    : await grants.delete().eq("user_id", user.id).eq("client_id", config.clientId);
+  redirect(`${AI_CONSENT_PATH}${error ? "?error=1" : ""}`);
 }
 
 export default async function AiConsentPage({
@@ -68,12 +88,20 @@ export default async function AiConsentPage({
   const authorization = config && id ? await loadAuthorization(id, config) : null;
   let connection = null;
   let connectionError = false;
+  let libraryEnabled = false;
+  let libraryAvailable = false;
   if (config && !hasAuthorizationRequest) {
-    const { supabase, user } = await authenticatedUser();
+    const { supabase, user } = await normalBrowserSession();
     if (!user) redirect(`/login?next=${encodeURIComponent(AI_CONSENT_PATH)}`);
-    const { data, error: grantsError } = await supabase.auth.oauth.listGrants();
-    connection = data?.find(({ client }) => client.id === config.clientId) ?? null;
-    connectionError = Boolean(grantsError);
+    const [grants, library] = await Promise.all([
+      supabase.auth.oauth.listGrants(),
+      supabase.from("gamefolio_ai_library_grants").select("client_id")
+        .eq("user_id", user.id).eq("client_id", config.clientId).maybeSingle(),
+    ]);
+    connection = grants.data?.find(({ client }) => client.id === config.clientId) ?? null;
+    connectionError = Boolean(grants.error);
+    libraryEnabled = !!library.data;
+    libraryAvailable = !library.error;
   }
 
   return (
@@ -86,7 +114,7 @@ export default async function AiConsentPage({
             <>
               <p className="login-intro">
                 「{authorization.data.client.name || "AI 助手"}」请求在你的账号下创建私有灵感草稿。
-                它无法读取资料库、修改条目或公开分享。
+                此授权不包括读取或修改已有条目。连接后，可另外在 Gamefolio 开启资料库权限。
               </p>
               <p className="login-intro">当前账号：{authorization.email}</p>
               <p className="login-intro">此连接请求的身份资料权限：{authorization.data.scope}</p>
@@ -98,7 +126,18 @@ export default async function AiConsentPage({
           ) : hasAuthorizationRequest ? <p className="login-intro">授权请求已失效或来源不匹配。请从可信的连接重新发起。</p>
           : connection ? (
             <>
-              <p className="login-intro">「{connection.client.name || "AI 助手"}」已获准创建草稿。</p>
+              <p className="login-intro">
+                「{connection.client.name || "AI 助手"}」已连接，{libraryEnabled ? "资料库权限已开启。" : "目前只能创建私有灵感草稿。"}
+              </p>
+              <p className="login-intro">
+                开启资料库权限后，AI 可以读取你的私有灵感与复盘，创建、编辑、收藏条目，管理游戏档案与分享。
+                删除条目和生成公开链接仍须你在 Gamefolio 确认。
+              </p>
+              {libraryAvailable ? (
+                <form className="login-form" action={setLibraryAccess.bind(null, !libraryEnabled)}>
+                  <button>{libraryEnabled ? "关闭资料库权限" : "开启资料库权限"}</button>
+                </form>
+              ) : <p className="login-intro">资料库权限暂不可用。</p>}
               <form className="login-form" action={revoke}><button>撤销授权</button></form>
             </>
           ) : <p className="login-intro">{connectionError ? "暂时无法读取连接状态。" : "当前没有已授权的 AI 连接。"}</p>}

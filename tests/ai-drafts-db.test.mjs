@@ -39,6 +39,7 @@ test("database isolates OAuth clients and saves each authorized draft atomically
   // PostgreSQL already provides gen_random_uuid without loading pgcrypto.
   await db.exec(initial.replace("create extension if not exists pgcrypto;", ""));
   await db.exec(await migration("20261202185402_ai_draft_permissions.sql"));
+  await db.exec(await migration("20261202200514_ai_library_permissions.sql"));
 
   const user = "770ee382-1c24-44ba-9fc8-2d574106be05";
   const otherUser = "822827af-ed36-42fa-a142-753385782090";
@@ -109,8 +110,102 @@ test("database isolates OAuth clients and saves each authorized draft atomically
   await db.query("delete from public.entries where id = $1", [created.id]);
   await db.exec("set role service_role");
   assert.equal((await save()).outcome, "deleted");
+
+  const extraRequest = "77629755-d9d2-48fa-b1bd-30e2af7cf1c7";
+  const gameRequest = "b9adbbee-2781-4ad6-a7fe-138b9f4f8e93";
+  async function library(action, input = {}, owner = user, browserSession = session) {
+    const { rows } = await db.query("select public.gamefolio_ai_library($1, $2, $3, $4, $5) as result",
+      [owner, browserSession, client, action, JSON.stringify(input)]);
+    return rows[0].result;
+  }
+  async function confirm(id, owner = user, approve = true) {
+    const { rows } = await db.query("select public.gamefolio_ai_library_confirmation($1, $2, $3) as result",
+      [owner, id, approve]);
+    return rows[0].result;
+  }
+  assert.equal((await library("search_entries")).outcome, "unauthorized");
+  await db.exec("set role authenticated");
+  await setClaims({ sub: user, client_id: client });
+  const grant = (owner = user) => db.query(
+    "insert into public.gamefolio_ai_library_grants(user_id, client_id) values ($1, $2)", [owner, client]);
+  await assert.rejects(grant(), { code: "42501" });
+  await assert.rejects(library("search_entries"), { code: "42501" });
+  await setClaims({ sub: user, is_anonymous: true });
+  await assert.rejects(grant(), { code: "42501" });
+  await setClaims({ sub: user });
+  await assert.rejects(grant(otherUser), { code: "42501" });
+  await grant();
+  await db.exec("set role service_role");
+
+  assert.equal((await library("search_entries", {}, otherUser, otherSession)).outcome, "unauthorized");
+  assert.equal((await library("get_entry", { id: otherDraft.id })).outcome, "not_found");
+  assert.equal((await library("share_entry", { id: otherDraft.id })).outcome, "not_found");
+  assert.equal((await library("delete_entry", { id: otherDraft.id })).outcome, "not_found");
+  assert.equal((await library("update_entry", { id: otherDraft.id, version: 1, title: "Not mine" })).outcome, "not_found");
+
+  const game = await library("create_game", { requestId: gameRequest, name: "Game" });
+  assert.equal(game.outcome, "ok");
+  assert.equal((await library("update_game", { id: game.id, developer: "Team" })).outcome, "ok");
+  assert.equal((await library("list_games", { query: "game" })).games[0].developer, "Team");
+  const entryInput = {
+    requestId: extraRequest, title: "测试复盘", type: "review", body: "正文", favorite: true, gameId: game.id,
+    sections: [{ kind: "lessons", content: "保留模块" }], referenceLinks: draft.referenceLinks,
+    tags: ["角色关系"],
+  };
+  await assert.rejects(library("create_entry", { ...entryInput, gameId: otherDraft.id }), { code: "PT404" });
+  const review = await library("create_entry", entryInput);
+  assert.equal(review.status, "complete");
+  assert.equal((await library("create_entry", entryInput)).replayed, true);
+  assert.equal((await library("create_entry", { ...entryInput, title: "changed" })).outcome, "conflict");
+  assert.equal((await library("create_game", { requestId: extraRequest, name: "reuse" })).outcome, "conflict");
+  const found = await library("search_entries", { favorite: true, query: "角色关系", type: "review" });
+  assert.deepEqual(found.entries.map(({ id }) => id), [review.id]);
+  const pending = await library("share_entry", { id: review.id });
+  assert.equal((await confirm(pending.intentId, otherUser)).outcome, "not_found");
+  assert.equal((await confirm(pending.intentId, user, false)).title, entryInput.title);
+  assert.equal((await db.query("select id from public.share_links")).rows.length, 0);
+
+  const updated = await library("update_entry", { id: review.id, version: 1, favorite: false, type: "idea" });
+  assert.equal(updated.version, 2);
+  assert.equal((await confirm(pending.intentId)).outcome, "conflict");
+  assert.equal((await library("update_entry", { id: review.id, version: 1, title: "stale" })).outcome, "conflict");
+  const detail = (await library("get_entry", { id: review.id })).entry;
+  assert.deepEqual(detail.sections, entryInput.sections);
+  assert.deepEqual(detail.referenceLinks.map(JSON.parse), draft.referenceLinks);
+  assert.deepEqual(detail.tags, entryInput.tags);
+  assert.equal(detail.favorite, false);
+  assert.equal(detail.body, entryInput.body);
+  const fresh = await library("share_entry", { id: review.id });
+  const shared = await confirm(fresh.intentId);
+  assert.ok(shared.shareId);
+  assert.equal((await library("get_share", { id: review.id })).shareId, shared.shareId);
+  assert.equal((await confirm(fresh.intentId)).outcome, "not_found");
+  const canceled = await library("share_entry", { id: review.id });
+  assert.equal((await library("revoke_share", { id: review.id })).outcome, "ok");
+  assert.equal((await confirm(canceled.intentId)).outcome, "not_found");
+  assert.equal((await library("get_share", { id: review.id })).shareId, null);
+  assert.equal((await db.query("select id from public.share_links where revoked_at is null")).rows.length, 0);
+
+  const deletion = await library("delete_entry", { id: review.id });
+  assert.equal((await library("get_entry", { id: review.id })).outcome, "ok");
+  assert.equal((await confirm(deletion.intentId, otherUser)).outcome, "not_found");
+  assert.equal((await confirm(deletion.intentId)).action, "delete_entry");
+  assert.equal((await library("get_entry", { id: review.id })).outcome, "not_found");
+  assert.equal((await library("create_entry", entryInput)).outcome, "not_found");
+
+  const secondReview = await library("create_entry", { ...entryInput, requestId: failedRequest.replace(/^9/, "a") });
+  const beforeRevoke = await library("share_entry", { id: secondReview.id });
+  await db.exec("set role authenticated");
+  await db.query("delete from public.gamefolio_ai_library_grants where user_id = $1", [user]);
+  await db.exec("set role service_role");
+  assert.equal((await library("search_entries")).outcome, "unauthorized");
+  await db.exec("set role authenticated");
+  await grant();
+  await db.exec("set role service_role");
+  assert.equal((await confirm(beforeRevoke.intentId)).outcome, "not_found");
   await db.exec("reset role");
   await db.query("delete from auth.sessions where id = $1", [session]);
   await db.exec("set role service_role");
   assert.equal((await save()).outcome, "unauthorized");
+  assert.equal((await library("search_entries")).outcome, "unauthorized");
 });

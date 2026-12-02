@@ -10,6 +10,23 @@ async function listen(t, handler) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+// Submit the actual server-rendered React form without client JavaScript.
+function serverForm(html, button) {
+  const form = [...html.matchAll(/<form\b[^>]*>(.*?)<\/form>/gs)].find(([, body]) => body.includes(`>${button}</button>`));
+  assert.ok(form, `missing form for ${button}`);
+  const fields = new FormData();
+  const entities = { amp: "&", quot: '"', "#x27": "'", lt: "<", gt: ">" };
+  for (const [, input] of form[1].matchAll(/<input\b([^>]*)>/g)) {
+    const name = input.match(/\bname="([^"]+)"/)?.[1];
+    const value = input.match(/\bvalue="([^"]*)"/)?.[1] ?? "";
+    if (name?.startsWith("$ACTION_")) {
+      fields.append(name, value.replace(/&(amp|quot|#x27|lt|gt);/g, (_, key) => entities[key]));
+    }
+  }
+  assert.ok([...fields.keys()].length > 0);
+  return fields;
+}
+
 test("AI clients discover Gamefolio, authenticate and write only a validated draft", async (t) => {
   const userId = "770ee382-1c24-44ba-9fc8-2d574106be05";
   const sessionId = "822827af-ed36-42fa-a142-753385782090";
@@ -17,9 +34,13 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
   const requestId = "f83b6eff-2d46-4929-a5b1-bb8396faecb0";
   const authorizationId = "Ab3dEfGh12_JkLmNo-34PqRsTu56VwXy";
   const entryId = "e1254d3e-80f2-4c5d-8904-61026113a897";
+  const intentId = "5a3fdd61-7ffb-4489-b56e-0771450315cd";
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "local-test-key", alg: "ES256" };
   const writes = [];
+  const libraryCalls = [];
+  const confirmations = [];
+  let libraryEnabled = false;
   const authorizationLookups = [];
   let outcome = "created";
   const callback = "https://chatgpt.com/connector/oauth/test";
@@ -36,6 +57,34 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
       for await (const chunk of request) chunks.push(chunk);
       writes.push({ body: JSON.parse(Buffer.concat(chunks).toString()), key: request.headers.apikey });
       response.end(JSON.stringify({ outcome, id: entryId }));
+    } else if (request.url === "/rest/v1/rpc/gamefolio_ai_library") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const call = JSON.parse(Buffer.concat(chunks).toString());
+      libraryCalls.push(call);
+      const data = !libraryEnabled ? { outcome: "unauthorized" }
+        : call.p_action === "search_entries" ? { outcome: "ok", entries: [{ id: entryId }, { id: intentId }] }
+        : call.p_action === "share_entry" ? { outcome: "ok", intentId }
+        : { outcome: "ok", id: entryId, status: "complete", version: 1 };
+      response.end(JSON.stringify(data));
+    } else if (request.url === "/rest/v1/rpc/gamefolio_ai_library_confirmation") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const call = JSON.parse(Buffer.concat(chunks).toString());
+      confirmations.push(call);
+      response.end(JSON.stringify({ outcome: "ok", action: "share_entry", title: "测试条目", entryId,
+        ...(call.p_confirm ? { shareId: intentId } : {}) }));
+    } else if (request.url.split("?")[0] === "/rest/v1/gamefolio_ai_library_grants") {
+      if (request.method === "POST") {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const grant = JSON.parse(Buffer.concat(chunks).toString());
+        libraryEnabled = grant.user_id === userId && grant.client_id === clientId;
+        response.statusCode = libraryEnabled ? 201 : 400;
+        response.end();
+      } else {
+        response.end(JSON.stringify(libraryEnabled ? [{ client_id: clientId }] : []));
+      }
     } else if (request.url === "/auth/v1/token?grant_type=password") {
       response.end(JSON.stringify({
         access_token: jwt({ aud: "authenticated", client_id: undefined }),
@@ -43,6 +92,8 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
       }));
     } else if (request.url === "/auth/v1/user" && request.headers.authorization) {
       response.end(JSON.stringify(browserUser));
+    } else if (request.url === "/auth/v1/user/oauth/grants" && request.headers.authorization) {
+      response.end(JSON.stringify([{ client: { id: clientId, name: "ChatGPT test" }, scopes: ["openid"] }]));
     } else if (request.url === `/auth/v1/oauth/authorizations/${authorizationId}` && request.headers.authorization) {
       response.end(JSON.stringify({
         authorization_id: authorizationId, client: { id: clientId, name: "ChatGPT test" },
@@ -186,7 +237,57 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
   assert.equal(initialized.status, 200);
   assert.equal((await initialized.json()).result.serverInfo.name, "gamefolio");
   const tools = await post("/mcp", rpc("tools/list", {}), jwt());
-  assert.deepEqual((await tools.json()).result.tools.map((tool) => tool.name), ["create_idea_draft"]);
+  const byName = new Map((await tools.json()).result.tools.map((tool) => [tool.name, tool]));
+  assert.deepEqual([...byName.keys()], [
+    "create_idea_draft", "search_entries", "get_entry", "create_entry", "update_entry",
+    "list_games", "create_game", "update_game", "delete_entry", "share_entry", "get_share", "revoke_share",
+  ]);
+  assert.equal(byName.get("share_entry").annotations.destructiveHint, true);
+  assert.equal(byName.get("search_entries").annotations.readOnlyHint, true);
+
+  async function tool(name, args) {
+    return (await (await post("/mcp", rpc("tools/call", { name, arguments: args }), jwt())).json()).result;
+  }
+  const limited = await tool("search_entries", {});
+  assert.equal(limited.isError, true);
+  assert.match(limited.content[0].text, /资料库权限未开启/);
+
+  const manageUrl = origin + "/oauth/consent";
+  const management = await fetch(manageUrl, { headers: { Cookie: cookie } });
+  const activated = await fetch(manageUrl, {
+    method: "POST", headers: { Cookie: cookie, Origin: origin }, redirect: "manual",
+    body: serverForm(await management.text(), "开启资料库权限"),
+  });
+  assert.equal(activated.status, 303);
+  assert.equal(libraryEnabled, true);
+  const search = await tool("search_entries", { favorite: true, limit: 1 });
+  assert.deepEqual(search.structuredContent, { entries: [{ id: entryId }], nextOffset: 1 });
+  assert.equal(libraryCalls.at(-1).p_user_id, userId);
+  assert.equal(libraryCalls.at(-1).p_session_id, sessionId);
+  assert.equal(libraryCalls.at(-1).p_input.favorite, true);
+  const saved = await tool("create_entry", { requestId, title: "新收藏", favorite: true });
+  assert.equal(saved.structuredContent.status, "complete");
+  assert.deepEqual(libraryCalls.at(-1).p_input, { title: "新收藏", requestId, favorite: true, type: "idea", status: "complete" });
+  const callCount = libraryCalls.length;
+  const invalidTool = await tool("update_entry", { id: entryId, favorite: false, userId: requestId });
+  assert.ok(invalidTool.isError);
+  assert.equal(libraryCalls.length, callCount);
+
+  const share = await tool("share_entry", { id: entryId });
+  assert.equal(share.structuredContent.confirmationRequired, true);
+  assert.equal(confirmations.length, 0);
+  const anonymousShare = await fetch(share.structuredContent.confirmationUrl, { redirect: "manual" });
+  assert.equal(anonymousShare.status, 307);
+  assert.equal(confirmations.length, 0);
+  const shareScreen = await fetch(share.structuredContent.confirmationUrl, { headers: { Cookie: cookie } });
+  assert.deepEqual(confirmations, [{ p_user_id: userId, p_intent_id: intentId, p_confirm: false }]);
+  const published = await fetch(share.structuredContent.confirmationUrl, {
+    method: "POST", headers: { Cookie: cookie, Origin: origin }, redirect: "manual",
+    body: serverForm(await shareScreen.text(), "确认公开分享"),
+  });
+  assert.equal(published.status, 303);
+  assert.equal(published.headers.get("location"), `/s/${intentId}`);
+  assert.deepEqual(confirmations.at(-1), { p_user_id: userId, p_intent_id: intentId, p_confirm: true });
 
   const call = rpc("tools/call", { name: "create_idea_draft", arguments: draft });
   outcome = "created";

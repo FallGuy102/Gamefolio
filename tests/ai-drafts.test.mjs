@@ -15,10 +15,12 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
   const sessionId = "822827af-ed36-42fa-a142-753385782090";
   const clientId = "9da94a5b-c2e8-4555-bc42-8ae522fd7540";
   const requestId = "f83b6eff-2d46-4929-a5b1-bb8396faecb0";
+  const authorizationId = "Ab3dEfGh12_JkLmNo-34PqRsTu56VwXy";
   const entryId = "e1254d3e-80f2-4c5d-8904-61026113a897";
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "local-test-key", alg: "ES256" };
   const writes = [];
+  const authorizationLookups = [];
   let outcome = "created";
   const callback = "https://chatgpt.com/connector/oauth/test";
   let consentCallback = callback;
@@ -26,6 +28,7 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
     app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
   const database = await listen(t, async (request, response) => {
     response.setHeader("Content-Type", "application/json");
+    if (request.url.startsWith("/auth/v1/oauth/")) authorizationLookups.push(request.url);
     if (request.url === "/auth/v1/.well-known/jwks.json") {
       response.end(JSON.stringify({ keys: [jwk] }));
     } else if (request.url === "/rest/v1/rpc/gamefolio_create_ai_draft") {
@@ -40,9 +43,9 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
       }));
     } else if (request.url === "/auth/v1/user" && request.headers.authorization) {
       response.end(JSON.stringify(browserUser));
-    } else if (request.url === `/auth/v1/oauth/authorizations/${requestId}` && request.headers.authorization) {
+    } else if (request.url === `/auth/v1/oauth/authorizations/${authorizationId}` && request.headers.authorization) {
       response.end(JSON.stringify({
-        authorization_id: requestId, client: { id: clientId, name: "ChatGPT test" },
+        authorization_id: authorizationId, client: { id: clientId, name: "ChatGPT test" },
         user: { id: userId }, redirect_uri: consentCallback, scope: "openid", resource,
       }));
     } else {
@@ -106,20 +109,31 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
   assert.equal(metadata.status, 200);
   assert.deepEqual((await metadata.json()).authorization_servers, [`${database}/auth/v1`]);
 
-  const consent = await fetch(`${origin}/oauth/consent?authorization_id=${requestId}`, { redirect: "manual" });
+  const consentPath = `/oauth/consent?authorization_id=${authorizationId}`;
+  const consent = await fetch(origin + consentPath, { redirect: "manual" });
   assert.equal(consent.status, 307);
   assert.equal(new URL(consent.headers.get("location"), origin).searchParams.get("next"),
-    `/oauth/consent?authorization_id=${requestId}`);
-  const consentPath = `/oauth/consent?authorization_id=${requestId}`;
+    consentPath);
   const login = await post("/auth/password", { email: browserUser.email, password: "local-test", next: consentPath });
   assert.equal(login.status, 200);
   assert.equal((await login.json()).next, consentPath);
   const cookie = login.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
   const screen = await fetch(origin + consentPath, { headers: { Cookie: cookie } });
-  assert.match(await screen.text(), /允许创建草稿/);
+  assert.ok((await screen.text()).includes("允许创建草稿"), "an opaque Supabase authorization ID should display the consent prompt");
   consentCallback = "https://example.com/unregistered";
   const unregistered = await fetch(origin + consentPath, { headers: { Cookie: cookie } });
   assert.doesNotMatch(await unregistered.text(), /允许创建草稿/);
+  const authorizationLookupCount = authorizationLookups.length;
+  for (const invalidPath of [
+    "/oauth/consent?authorization_id=",
+    "/oauth/consent?authorization_id=invalid%2Fsegment",
+    `/oauth/consent?authorization_id=${"a".repeat(129)}`,
+    `${consentPath}&authorization_id=${authorizationId}`,
+  ]) {
+    const invalid = await fetch(origin + invalidPath, { headers: { Cookie: cookie } });
+    assert.ok((await invalid.text()).includes("授权请求已失效或来源不匹配"));
+  }
+  assert.equal(authorizationLookups.length, authorizationLookupCount);
 
   const rejected = await post("/api/ai/entries", draft);
   assert.equal(rejected.status, 401);

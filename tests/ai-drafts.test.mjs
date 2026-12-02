@@ -232,7 +232,40 @@ test("AI clients discover Gamefolio, authenticate and write only a validated dra
   const initialize = rpc("initialize", {
     protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" },
   });
-  assert.equal((await post("/mcp", initialize)).status, 401);
+  const diagnostics = [];
+  const originalInfo = console.info;
+  console.info = (...args) => {
+    if (args[0] === "[DEBUG-mcp-oauth]") diagnostics.push(args);
+    else originalInfo(...args);
+  };
+  try {
+    for (const [token, headers] of [
+      [undefined, {}],
+      [undefined, { Authorization: "Basic synthetic-not-bearer" }],
+      [jwt().replace(/\.[^.]+$/, ".invalid-signature"), {}],
+      [jwt({ client_id: undefined }), {}],
+      [jwt({ client_id: requestId }), {}],
+      [jwt({ aud: "authenticated" }), {}],
+      [jwt({ aud: "https://example.com/other-app" }), {}],
+    ]) {
+      const denied = await post("/mcp", initialize, token, headers);
+      assert.equal(denied.status, 401);
+      assert.ok(denied.headers.get("www-authenticate").includes(origin + metadataPath));
+      assert.deepEqual(Object.keys(await denied.json()), ["error"]);
+    }
+    assert.equal((await post("/api/ai/entries", draft, jwt({ aud: "authenticated" }))).status, 401);
+  } finally {
+    console.info = originalInfo;
+  }
+  assert.deepEqual(diagnostics, [
+    ["[DEBUG-mcp-oauth]", "missing_authorization"],
+    ["[DEBUG-mcp-oauth]", "invalid_bearer"],
+    ["[DEBUG-mcp-oauth]", "jwt_verification_failed"],
+    ["[DEBUG-mcp-oauth]", "client_id_missing"],
+    ["[DEBUG-mcp-oauth]", "client_id_mismatch"],
+    ["[DEBUG-mcp-oauth]", "audience_only_authenticated"],
+    ["[DEBUG-mcp-oauth]", "audience_mismatch"],
+  ]);
   const initialized = await post("/mcp", initialize, jwt());
   assert.equal(initialized.status, 200);
   assert.equal((await initialized.json()).result.serverInfo.name, "gamefolio");

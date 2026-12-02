@@ -57,6 +57,19 @@ export class AiDraftError extends Error {
   }
 }
 
+type AiAuthenticationFailure =
+  | "missing_authorization" | "invalid_bearer" | "bearer_too_long" | "jwt_verification_failed"
+  | "issuer_mismatch" | "client_id_missing" | "client_id_mismatch" | "role_mismatch" | "anonymous_user"
+  | "audience_only_authenticated" | "audience_mismatch" | "invalid_subject" | "invalid_session"
+  | "invalid_expiry" | "scope_mismatch" | "token_not_yet_valid";
+
+export class AiAuthenticationError extends AiDraftError {
+  constructor(public readonly reason: AiAuthenticationFailure) {
+    super(401, reason === "missing_authorization" || reason === "invalid_bearer" || reason === "bearer_too_long"
+      ? "请先连接并授权 Gamefolio" : "Gamefolio 授权无效或已过期");
+  }
+}
+
 export function aiJson(body: unknown, status = 200, headers?: HeadersInit) {
   const responseHeaders = new Headers(headers);
   responseHeaders.set("Cache-Control", "no-store");
@@ -84,10 +97,11 @@ export function aiConfigForRequest(request: Request) {
 }
 
 export async function authenticateAi(request: Request, resource: AiResourceConfig) {
-  const token = request.headers.get("authorization")?.match(/^Bearer ([\w.-]+)$/i)?.[1];
-  if (!token || token.length > 8192) {
-    throw new AiDraftError(401, "请先连接并授权 Gamefolio");
-  }
+  const authorization = request.headers.get("authorization");
+  if (!authorization) throw new AiAuthenticationError("missing_authorization");
+  const token = authorization.match(/^Bearer ([\w.-]+)$/i)?.[1];
+  if (!token) throw new AiAuthenticationError("invalid_bearer");
+  if (token.length > 8192) throw new AiAuthenticationError("bearer_too_long");
   const config = aiConfig();
   if (!config || config.resource !== resource.resource) {
     throw new AiDraftError(503, "当前站点尚未配置 AI 登录授权");
@@ -98,15 +112,28 @@ export async function authenticateAi(request: Request, resource: AiResourceConfi
   });
   const { data } = await supabase.auth.getClaims(token);
   const claims = data?.claims;
-  if (!claims || claims.iss !== config.issuer || claims.client_id !== config.clientId ||
-      claims.role !== "authenticated" || claims.is_anonymous === true ||
-      ![claims.aud].flat().includes(config.resource) ||
-      typeof claims.sub !== "string" || !isUuid(claims.sub) ||
-      typeof claims.session_id !== "string" || !isUuid(claims.session_id) ||
-      typeof claims.exp !== "number" || claims.exp <= Date.now() / 1000 ||
-      (typeof claims.scope === "string" && !claims.scope.split(/\s+/).includes("openid")) ||
-      (typeof claims.nbf === "number" && claims.nbf > Date.now() / 1000)) {
-    throw new AiDraftError(401, "Gamefolio 授权无效或已过期");
+  if (!claims) throw new AiAuthenticationError("jwt_verification_failed");
+  if (claims.iss !== config.issuer) throw new AiAuthenticationError("issuer_mismatch");
+  if (claims.client_id !== config.clientId) {
+    throw new AiAuthenticationError(claims.client_id == null ? "client_id_missing" : "client_id_mismatch");
+  }
+  if (claims.role !== "authenticated") throw new AiAuthenticationError("role_mismatch");
+  if (claims.is_anonymous === true) throw new AiAuthenticationError("anonymous_user");
+  const audience = [claims.aud].flat();
+  if (!audience.includes(config.resource)) {
+    throw new AiAuthenticationError(audience.length === 1 && audience[0] === "authenticated"
+      ? "audience_only_authenticated" : "audience_mismatch");
+  }
+  if (typeof claims.sub !== "string" || !isUuid(claims.sub)) throw new AiAuthenticationError("invalid_subject");
+  if (typeof claims.session_id !== "string" || !isUuid(claims.session_id)) {
+    throw new AiAuthenticationError("invalid_session");
+  }
+  if (typeof claims.exp !== "number" || claims.exp <= Date.now() / 1000) throw new AiAuthenticationError("invalid_expiry");
+  if (typeof claims.scope === "string" && !claims.scope.split(/\s+/).includes("openid")) {
+    throw new AiAuthenticationError("scope_mismatch");
+  }
+  if (typeof claims.nbf === "number" && claims.nbf > Date.now() / 1000) {
+    throw new AiAuthenticationError("token_not_yet_valid");
   }
 
   return { userId: claims.sub, sessionId: claims.session_id, clientId: config.clientId };

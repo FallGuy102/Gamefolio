@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { registerAiLibraryTools } from "@/app/lib/ai-library";
 import {
-  AI_TOOL_NAME, aiConfigForRequest, AiDraftError, aiDraftSchema, aiErrorResponse,
+  AI_TOOL_NAME, aiConfigForRequest, AiAuthenticationError, AiDraftError, aiDraftSchema, aiErrorResponse,
   authenticateAi, saveAiDraft, type AiResourceConfig,
 } from "@/app/lib/ai-drafts";
 
@@ -63,6 +63,8 @@ export async function POST(request: Request) {
       await server.close();
     }
   } catch (error) {
+    // Temporary diagnostics. Log the allowlisted reason only, never headers, claims, or error objects.
+    if (error instanceof AiAuthenticationError) console.info("[DEBUG-mcp-oauth]", error.reason);
     return aiErrorResponse(error, config);
   }
 }

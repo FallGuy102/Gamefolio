@@ -9,10 +9,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "npm run build && node --test tests/rendered-html.test.mjs",
+    "test": "npm run build && node --test tests/rendered-html.test.mjs tests/ai-drafts.test.mjs tests/ai-drafts-db.test.mjs",
     "lint": "eslint . --ignore-pattern .next --ignore-pattern dist"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@radix-ui/react-dialog": "^1.1.23",
     "@supabase/ssr": "^0.12.3",
     "@supabase/supabase-js": "^2.110.9",
@@ -21,9 +22,11 @@
     "motion": "^12.43.0",
     "next": "16.2.12",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "zod": "4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "22.19.19",
     "@types/react": "19.2.14",

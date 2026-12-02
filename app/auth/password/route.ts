@@ -2,9 +2,11 @@ import { cleanText } from "@/app/lib/server";
 import { createClient } from "@/app/lib/supabase/server";
 
 function safeNext(value: unknown) {
-  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//")
-    ? value
-    : "/";
+  const origin = "https://gamefolio.invalid";
+  if (typeof value !== "string" || !value.startsWith("/") || /^\/[\\/]/.test(value)) return "/";
+  const url = URL.parse(value, origin);
+  return url?.origin === origin && !url.pathname.startsWith("//")
+    ? `${url.pathname}${url.search}${url.hash}` : "/";
 }
 
 export async function POST(request: Request) {

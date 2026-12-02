@@ -50,3 +50,44 @@ npm run lint
 npm run build
 npm test
 ```
+
+## 接入 AI 草稿
+
+ChatGPT 连接使用 `https://你的域名/mcp`，只提供 `create_idea_draft`。
+它把调用方整理好的标题、正文、设计主题、标签和参考链接保存为私有灵感草稿，
+并返回条目链接。每条草稿使用独立的 `requestId`，重试沿用原值。
+
+1. 在启用 OAuth Server 前，先运行
+   `supabase/migrations/20261202185402_ai_draft_permissions.sql`。
+   它限制 OAuth 令牌访问资料库及图片，并添加只允许后端调用的草稿写入函数。
+2. 在 Supabase Authentication 中启用 OAuth 2.1 Server，将 Site URL 设为正式站点，
+   Authorization Path 设为 `/oauth/consent`。保持动态客户端注册关闭。
+   使用支持 OAuth 资源绑定的 Auth 版本，并确认 OAuth 客户端令牌受限于 OAuth 端点。
+3. 先为 Vercel 生产环境设置 `GAMEFOLIO_AI_ORIGIN` 并部署，使 MCP 可被发现。
+   按 [ChatGPT 自定义 MCP 指南](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+   创建使用 OAuth 的连接。将连接管理页显示的**准确回调地址**登记为 Supabase
+   OAuth 客户端的回调。使用手动注册的机密客户端，把客户端 ID 和密钥填入连接的 OAuth 配置。
+4. 在 Vercel 生产环境设置 `GAMEFOLIO_AI_CLIENT_ID`、
+   `GAMEFOLIO_AI_REDIRECT_URI` 并部署。Site URL 与 `GAMEFOLIO_AI_ORIGIN`
+   应是同一个正式 HTTPS 域名；回调地址应与第 3 步完全一致，且不带查询参数。
+   OAuth 客户端密钥放在 ChatGPT 的连接配置里，Supabase Secret key 保留在 Gamefolio 服务端。
+5. 在 ChatGPT 中连接 Gamefolio，用已有账号登录并同意授权。保存一条测试草稿，
+   打开返回的链接确认内容与账号归属。随后可在站点的 `/oauth/consent` 撤销授权。
+
+如需直接调用，可使用 `POST /api/ai/entries`，携带同一个为 `/mcp` 资源签发的
+OAuth Bearer 令牌和 `Content-Type: application/json`。请求示例：
+
+```json
+{
+  "requestId": "f83b6eff-2d46-4929-a5b1-bb8396faecb0",
+  "title": "把关系储存在动作里",
+  "body": "在日常中反复出现的协作动作，可以用一次迟到的回应表现角色变化。",
+  "designTheme": "叙事设计",
+  "tags": ["角色关系", "行为叙事"],
+  "referenceLinks": [{ "title": "参考资料", "url": "https://example.com/notes" }]
+}
+```
+
+创建成功返回 `201`，相同请求重试返回 `200` 和原条目链接。同一个请求编号提交
+不同内容返回 `409`。如果授权总是返回 `401`，检查令牌的 `aud` 是否包含正式
+站点的完整 `/mcp` URL，以及已登记的客户端和权限迁移是否生效。

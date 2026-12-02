@@ -1,0 +1,103 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { aiConfig, AI_CONSENT_PATH, safeOAuthCallback, type AiConfig } from "@/app/lib/ai-drafts";
+import { authenticatedUser, isUuid } from "@/app/lib/server";
+
+export const metadata = { title: "Gamefolio AI 授权", robots: { index: false, follow: false } };
+
+function consentUrl(id?: string) {
+  return id ? `${AI_CONSENT_PATH}?authorization_id=${encodeURIComponent(id)}` : AI_CONSENT_PATH;
+}
+
+async function loadAuthorization(id: string, config: AiConfig) {
+  const { supabase, user } = await authenticatedUser();
+  if (!user) redirect(`/login?next=${encodeURIComponent(consentUrl(id))}`);
+  const { data } = await supabase.auth.oauth.getAuthorizationDetails(id);
+  if (!data) return null;
+  if ("redirect_url" in data) {
+    const url = safeOAuthCallback(data.redirect_url, config);
+    if (url) redirect(url);
+    return null;
+  }
+  if (data.client.id !== config.clientId || data.user.id !== user.id ||
+      data.redirect_uri !== config.callback ||
+      ("resource" in data && data.resource !== config.resource)) return null;
+  return { supabase, data, email: user.email };
+}
+
+async function decide(id: string, approve: boolean) {
+  "use server";
+  const config = aiConfig();
+  if (!config || !isUuid(id)) redirect(AI_CONSENT_PATH);
+  const authorization = await loadAuthorization(id, config);
+  if (!authorization) redirect(`${consentUrl(id)}&error=1`);
+
+  const oauth = authorization.supabase.auth.oauth;
+  const { data } = approve
+    ? await oauth.approveAuthorization(id, { skipBrowserRedirect: true })
+    : await oauth.denyAuthorization(id, { skipBrowserRedirect: true });
+  const url = data && safeOAuthCallback(data.redirect_url, config);
+  redirect(url || `${consentUrl(id)}&error=1`);
+}
+
+async function revoke() {
+  "use server";
+  const config = aiConfig();
+  if (!config) redirect(AI_CONSENT_PATH);
+  const { supabase, user } = await authenticatedUser();
+  if (!user) redirect(`/login?next=${encodeURIComponent(AI_CONSENT_PATH)}`);
+  const { error } = await supabase.auth.oauth.revokeGrant({ clientId: config.clientId });
+  redirect(`${AI_CONSENT_PATH}?${error ? "error=1" : "revoked=1"}`);
+}
+
+export default async function AiConsentPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ authorization_id?: string; error?: string; revoked?: string }>;
+}) {
+  const { authorization_id: id, error, revoked } = await searchParams;
+  const config = aiConfig();
+  const authorization = config && id && isUuid(id) ? await loadAuthorization(id, config) : null;
+  let connection = null;
+  let connectionError = false;
+  if (config && !id) {
+    const { supabase, user } = await authenticatedUser();
+    if (!user) redirect(`/login?next=${encodeURIComponent(AI_CONSENT_PATH)}`);
+    const { data, error: grantsError } = await supabase.auth.oauth.listGrants();
+    connection = data?.find(({ client }) => client.id === config.clientId) ?? null;
+    connectionError = Boolean(grantsError);
+  }
+
+  return (
+    <main className="login-page">
+      <section className="login-card">
+        <p className="login-eyebrow">Gamefolio</p>
+        <h1>{id ? "授权 AI 保存灵感" : "管理 AI 授权"}</h1>
+        {!config ? <p className="login-intro">此站点尚未启用 AI 连接。</p>
+          : authorization && id ? (
+            <>
+              <p className="login-intro">
+                「{authorization.data.client.name || "AI 助手"}」请求在你的账号下创建私有灵感草稿。
+                它无法读取资料库、修改条目或公开分享。
+              </p>
+              <p className="login-intro">当前账号：{authorization.email}</p>
+              <p className="login-intro">此连接请求的身份资料权限：{authorization.data.scope}</p>
+              <form className="login-form">
+                <button formAction={decide.bind(null, id, true)}>允许创建草稿</button>
+                <button formAction={decide.bind(null, id, false)}>拒绝</button>
+              </form>
+            </>
+          ) : id ? <p className="login-intro">授权请求已失效或来源不匹配。请从可信的连接重新发起。</p>
+          : connection ? (
+            <>
+              <p className="login-intro">「{connection.client.name || "AI 助手"}」已获准创建草稿。</p>
+              <form className="login-form" action={revoke}><button>撤销授权</button></form>
+            </>
+          ) : <p className="login-intro">{connectionError ? "暂时无法读取连接状态。" : "当前没有已授权的 AI 连接。"}</p>}
+        {error && <p className="login-error" role="alert">操作失败，请重新发起授权或稍后重试。</p>}
+        {revoked && <p className="login-message" role="status">已撤销 AI 授权。</p>}
+        <p className="login-intro"><Link href={id ? AI_CONSENT_PATH : "/"}>{id ? "管理已授权的连接" : "返回灵感库"}</Link></p>
+      </section>
+    </main>
+  );
+}
